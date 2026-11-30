@@ -29,3 +29,15 @@ export function useItems() {
   const library = useLibrary()
   return useSyncExternalStore(library.subscribe, library.items)
 }
+
+/** A number that changes whenever the library does; use it as a memo dependency. */
+export function useLibraryVersion() {
+  const library = useLibrary()
+  return useSyncExternalStore(library.subscribe, library.version)
+}
+
+/** Tags in use, with counts; re-renders when the library changes. */
+export function useTags() {
+  const library = useLibrary()
+  return useSyncExternalStore(library.subscribe, library.tags)
+}

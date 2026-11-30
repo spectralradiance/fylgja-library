@@ -18,14 +18,15 @@ CREATE TABLE items (
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
-CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE);
 CREATE TABLE item_people (
   item_id TEXT NOT NULL,
   person_id TEXT NOT NULL,
   role TEXT NOT NULL,
   position INTEGER NOT NULL
 );
-CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+-- "Sci-fi" and "sci-fi" are one tag, shown as first written.
+CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE);
 CREATE TABLE item_tags (item_id TEXT NOT NULL, tag_id INTEGER NOT NULL);
 -- One row per source ID. Not unique: two devices can save the same title before they sync,
 -- and the index must still load.
@@ -52,6 +53,31 @@ export interface ItemRow {
   /** Credited names in order, such as the authors. */
   people: string[]
   tags: string[]
+}
+
+export const SORTS = ['added', 'title', 'year', 'rating'] as const
+export type Sort = (typeof SORTS)[number]
+
+const ORDER: Record<Sort, string> = {
+  added: 'i.created_at DESC, i.id',
+  title: 'i.title COLLATE NOCASE, i.year, i.id',
+  year: 'i.year DESC NULLS LAST, i.title COLLATE NOCASE, i.id',
+  rating: 'i.rating DESC NULLS LAST, i.title COLLATE NOCASE, i.id',
+}
+
+export interface ItemFilter {
+  type?: MediaType
+  status?: Status
+  /** Exact tag name, ignoring case. */
+  tag?: string
+  /** Words to find in the title, a credited name or the notes. */
+  text?: string
+  sort?: Sort
+}
+
+export interface TagCount {
+  name: string
+  count: number
 }
 
 /** Joins names inside one SQL value; no name contains this control character. */
@@ -150,8 +176,39 @@ export class SqlIndex {
     )[0]?.owner_id
   }
 
-  /** All saved items, newest first. */
-  listItems(): ItemRow[] {
+  /** The first person with this name, ignoring case. */
+  findPersonByName(name: string): string | undefined {
+    return this.rows<{ id: string }>('SELECT id FROM people WHERE name = ? ORDER BY id LIMIT 1', [
+      name,
+    ])[0]?.id
+  }
+
+  removeItem(id: string) {
+    this.transaction(() => {
+      this.run('DELETE FROM items WHERE id = ?', [id])
+      this.run('DELETE FROM item_people WHERE item_id = ?', [id])
+      this.run('DELETE FROM item_tags WHERE item_id = ?', [id])
+      this.run("DELETE FROM external_ids WHERE owner = 'item' AND owner_id = ?", [id])
+    })
+  }
+
+  removePerson(id: string) {
+    this.transaction(() => {
+      this.run('DELETE FROM people WHERE id = ?', [id])
+      this.run("DELETE FROM external_ids WHERE owner = 'person' AND owner_id = ?", [id])
+    })
+  }
+
+  /** Tags on at least one item, A to Z, with how many items carry each. */
+  listTags(): TagCount[] {
+    return this.rows<TagCount>(
+      `SELECT t.name, count(*) AS count FROM tags t JOIN item_tags it ON it.tag_id = t.id
+       GROUP BY t.id ORDER BY t.name`,
+    )
+  }
+
+  /** Saved items matching the filter; all of them, newest first, by default. */
+  listItems(filter: ItemFilter = {}): ItemRow[] {
     interface Row {
       id: string
       type: MediaType
@@ -163,6 +220,31 @@ export class SqlIndex {
       people: string | null
       tags: string | null
     }
+    const where: string[] = []
+    const params: SqlValue[] = [SEP, SEP]
+    if (filter.type) {
+      where.push('i.type = ?')
+      params.push(filter.type)
+    }
+    if (filter.status) {
+      where.push('i.status = ?')
+      params.push(filter.status)
+    }
+    if (filter.tag) {
+      where.push(
+        'EXISTS (SELECT 1 FROM item_tags it JOIN tags t ON t.id = it.tag_id WHERE it.item_id = i.id AND t.name = ?)',
+      )
+      params.push(filter.tag)
+    }
+    const text = filter.text?.trim()
+    if (text) {
+      // Matches the title, a credited name or the notes. "!" escapes, so % and _ are literal.
+      const like = `%${text.replace(/[!%_]/g, '!$&')}%`
+      where.push(`(i.title LIKE ? ESCAPE '!' OR i.notes LIKE ? ESCAPE '!' OR EXISTS (
+        SELECT 1 FROM item_people ip JOIN people p ON p.id = ip.person_id
+        WHERE ip.item_id = i.id AND p.name LIKE ? ESCAPE '!'))`)
+      params.push(like, like, like)
+    }
     const rows = this.rows<Row>(
       `SELECT i.id, i.type, i.title, i.year, i.cover_url, i.status, i.rating,
         (SELECT group_concat(name, ?) FROM
@@ -172,8 +254,9 @@ export class SqlIndex {
           (SELECT t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id
            WHERE it.item_id = i.id ORDER BY t.name)) AS tags
       FROM items i
-      ORDER BY i.created_at DESC, i.id`,
-      [SEP, SEP],
+      ${where.length ? `WHERE ${where.join(' AND ')}` : ''}
+      ORDER BY ${ORDER[filter.sort ?? 'added']}`,
+      params,
     )
     const list = (s: string | null) => (s ? s.split(SEP) : [])
     return rows.map((r) => ({
