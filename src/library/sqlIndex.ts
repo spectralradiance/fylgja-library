@@ -1,0 +1,195 @@
+import type { Database, SqlJsStatic, SqlValue } from 'sql.js'
+import type { ExternalIds, Item, MediaType, Person, Status } from '../model/types.ts'
+
+/**
+ * The local SQLite index (docs/PLAN.md, "Data model"). It is rebuilt from the files on every
+ * launch and never synced, so it can change shape freely: no migrations, just a new schema.
+ */
+const SCHEMA = `
+CREATE TABLE items (
+  id TEXT PRIMARY KEY,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  year INTEGER,
+  cover_url TEXT,
+  status TEXT NOT NULL,
+  rating INTEGER,
+  notes TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE people (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+CREATE TABLE item_people (
+  item_id TEXT NOT NULL,
+  person_id TEXT NOT NULL,
+  role TEXT NOT NULL,
+  position INTEGER NOT NULL
+);
+CREATE TABLE tags (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
+CREATE TABLE item_tags (item_id TEXT NOT NULL, tag_id INTEGER NOT NULL);
+-- One row per source ID. Not unique: two devices can save the same title before they sync,
+-- and the index must still load.
+CREATE TABLE external_ids (
+  owner TEXT NOT NULL CHECK (owner IN ('item', 'person')),
+  owner_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  value TEXT NOT NULL
+);
+CREATE INDEX external_ids_lookup ON external_ids (owner, source, value);
+CREATE INDEX item_people_item ON item_people (item_id);
+CREATE INDEX item_tags_item ON item_tags (item_id);
+`
+
+/** One row of the library list. */
+export interface ItemRow {
+  id: string
+  type: MediaType
+  title: string
+  year?: number
+  coverUrl?: string
+  status: Status
+  rating?: number
+  /** Credited names in order, such as the authors. */
+  people: string[]
+  tags: string[]
+}
+
+/** Joins names inside one SQL value; no name contains this control character. */
+const SEP = '\u001f'
+
+export class SqlIndex {
+  private readonly db: Database
+
+  private constructor(db: Database) {
+    this.db = db
+  }
+
+  static create(SQL: SqlJsStatic): SqlIndex {
+    const db = new SQL.Database()
+    db.exec(SCHEMA)
+    return new SqlIndex(db)
+  }
+
+  private run(sql: string, params: SqlValue[] = []) {
+    this.db.run(sql, params)
+  }
+
+  private rows<T>(sql: string, params: SqlValue[] = []): T[] {
+    const stmt = this.db.prepare(sql)
+    try {
+      stmt.bind(params)
+      const out: T[] = []
+      while (stmt.step()) out.push(stmt.getAsObject() as T)
+      return out
+    } finally {
+      stmt.free()
+    }
+  }
+
+  private transaction(fn: () => void) {
+    this.db.exec('BEGIN')
+    try {
+      fn()
+      this.db.exec('COMMIT')
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+  }
+
+  private putExternalIds(owner: 'item' | 'person', id: string, ids: ExternalIds) {
+    this.run('DELETE FROM external_ids WHERE owner = ? AND owner_id = ?', [owner, id])
+    for (const [source, value] of Object.entries(ids))
+      if (value)
+        this.run('INSERT INTO external_ids VALUES (?, ?, ?, ?)', [owner, id, source, value])
+  }
+
+  putPerson(p: Person) {
+    this.transaction(() => {
+      this.run('INSERT OR REPLACE INTO people VALUES (?, ?)', [p.id, p.name])
+      this.putExternalIds('person', p.id, p.externalIds)
+    })
+  }
+
+  putItem(item: Item) {
+    this.transaction(() => {
+      this.run('INSERT OR REPLACE INTO items VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', [
+        item.id,
+        item.type,
+        item.title,
+        item.year ?? null,
+        item.coverUrl ?? null,
+        item.status,
+        item.rating ?? null,
+        item.notes ?? null,
+        item.createdAt,
+        item.updatedAt,
+      ])
+      this.run('DELETE FROM item_people WHERE item_id = ?', [item.id])
+      item.credits.forEach((c, i) =>
+        this.run('INSERT INTO item_people VALUES (?, ?, ?, ?)', [item.id, c.personId, c.role, i]),
+      )
+      this.run('DELETE FROM item_tags WHERE item_id = ?', [item.id])
+      for (const name of new Set(item.tags)) {
+        this.run('INSERT OR IGNORE INTO tags (name) VALUES (?)', [name])
+        this.run('INSERT INTO item_tags SELECT ?, id FROM tags WHERE name = ?', [item.id, name])
+      }
+      this.putExternalIds('item', item.id, item.externalIds)
+    })
+  }
+
+  /** The first item or person with this source ID, if any. */
+  findByExternalId(
+    owner: 'item' | 'person',
+    source: keyof ExternalIds,
+    value: string,
+  ): string | undefined {
+    return this.rows<{ owner_id: string }>(
+      'SELECT owner_id FROM external_ids WHERE owner = ? AND source = ? AND value = ? LIMIT 1',
+      [owner, source, value],
+    )[0]?.owner_id
+  }
+
+  /** All saved items, newest first. */
+  listItems(): ItemRow[] {
+    interface Row {
+      id: string
+      type: MediaType
+      title: string
+      year: number | null
+      cover_url: string | null
+      status: Status
+      rating: number | null
+      people: string | null
+      tags: string | null
+    }
+    const rows = this.rows<Row>(
+      `SELECT i.id, i.type, i.title, i.year, i.cover_url, i.status, i.rating,
+        (SELECT group_concat(name, ?) FROM
+          (SELECT p.name FROM item_people ip JOIN people p ON p.id = ip.person_id
+           WHERE ip.item_id = i.id ORDER BY ip.position)) AS people,
+        (SELECT group_concat(name, ?) FROM
+          (SELECT t.name FROM item_tags it JOIN tags t ON t.id = it.tag_id
+           WHERE it.item_id = i.id ORDER BY t.name)) AS tags
+      FROM items i
+      ORDER BY i.created_at DESC, i.id`,
+      [SEP, SEP],
+    )
+    const list = (s: string | null) => (s ? s.split(SEP) : [])
+    return rows.map((r) => ({
+      id: r.id,
+      type: r.type,
+      title: r.title,
+      year: r.year ?? undefined,
+      coverUrl: r.cover_url ?? undefined,
+      status: r.status,
+      rating: r.rating ?? undefined,
+      people: list(r.people),
+      tags: list(r.tags),
+    }))
+  }
+
+  close() {
+    this.db.close()
+  }
+}

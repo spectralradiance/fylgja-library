@@ -18,6 +18,14 @@ npm run dev
 
 `npm run check` runs the type check, lint, format check and tests.
 
+## How the library is stored
+
+Each saved item is `items/<id>.json` and each author or artist is `people/<id>.json`
+(`src/storage/files.ts` reads and checks them). In the browser they live in the site's private
+file storage (OPFS); from Phase 4 they'll live in your Git repo. On every launch the app reads
+the files and builds an in-memory SQLite index (`src/library/sqlIndex.ts`, using sql.js) for
+listing and lookups. A file that can't be read is skipped and listed in the app, never changed.
+
 ## Sources
 
 Metadata comes from official APIs only: Open Library for books, MusicBrainz and the Cover Art

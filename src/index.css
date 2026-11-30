@@ -3,6 +3,7 @@
 :root {
   --bg: #f7f6f2;
   --surface: #ffffff;
+  --surface-2: #eceae3;
   --fg: #1c1f1d;
   --muted: #646b66;
   --border: #dfe2dc;
@@ -15,6 +16,7 @@
   :root {
     --bg: #141716;
     --surface: #1b1f1d;
+    --surface-2: #232825;
     --fg: #e4e6e1;
     --muted: #949a95;
     --border: #2c322f;
