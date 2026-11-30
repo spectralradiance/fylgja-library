@@ -1,3 +1,4 @@
+import { DAY, createFetcher, defaultCache, type GetJson } from './http.ts'
 import type { Provider, ResultDetails, SearchResult } from './provider.ts'
 
 /**
@@ -52,28 +53,34 @@ export function toDetails(doc: OpenLibraryDoc): ResultDetails {
   }
 }
 
-async function query(params: Record<string, string>, signal?: AbortSignal) {
-  const url = `${API}?${new URLSearchParams({ ...params, fields: FIELDS })}`
-  const res = await fetch(url, { signal, headers: { Accept: 'application/json' } })
-  if (!res.ok) throw new Error(`Open Library answered ${res.status}`)
-  const body = (await res.json()) as { docs?: OpenLibraryDoc[] }
-  return (body.docs ?? []).filter((d) => typeof d.key === 'string' && d.key.startsWith('/works/'))
+export function createOpenLibrary(getJson: GetJson): Provider {
+  async function query(params: Record<string, string>, ttlMs: number, signal?: AbortSignal) {
+    const url = `${API}?${new URLSearchParams({ ...params, fields: FIELDS })}`
+    const body = await getJson<{ docs?: OpenLibraryDoc[] }>(url, { ttlMs, signal })
+    return (body.docs ?? []).filter((d) => typeof d.key === 'string' && d.key.startsWith('/works/'))
+  }
+
+  return {
+    id: 'open-library',
+    name: 'Open Library',
+    attribution: 'Book data and covers from Open Library',
+    homepage: 'https://openlibrary.org',
+    type: 'book',
+    idsFor: (sourceId) => ({ openLibrary: sourceId }),
+
+    async search(q, signal) {
+      return (await query({ q, limit: '20' }, DAY, signal)).map(toResult)
+    },
+
+    async getDetails(sourceId, signal) {
+      if (!/^OL\d+W$/.test(sourceId)) throw new Error(`Not an Open Library work ID: ${sourceId}`)
+      const [doc] = await query({ q: `key:/works/${sourceId}`, limit: '1' }, 7 * DAY, signal)
+      if (!doc) throw new Error(`Open Library has no work ${sourceId}`)
+      return toDetails(doc)
+    },
+  }
 }
 
-export const openLibrary: Provider = {
-  id: 'open-library',
-  attribution: 'Book data and covers from Open Library',
-  types: ['book'],
-
-  async search(q, signal) {
-    const docs = await query({ q, limit: '20' }, signal)
-    return docs.map(toResult)
-  },
-
-  async getDetails(sourceId, signal) {
-    if (!/^OL\d+W$/.test(sourceId)) throw new Error(`Not an Open Library work ID: ${sourceId}`)
-    const [doc] = await query({ q: `key:/works/${sourceId}`, limit: '1' }, signal)
-    if (!doc) throw new Error(`Open Library has no work ${sourceId}`)
-    return toDetails(doc)
-  },
-}
+export const openLibrary = createOpenLibrary(
+  createFetcher({ source: 'Open Library', minIntervalMs: 250, cache: defaultCache() }),
+)

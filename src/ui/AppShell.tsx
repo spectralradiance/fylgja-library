@@ -1,7 +1,7 @@
-import { Library as LibraryIcon } from 'lucide-react'
+import { Library as LibraryIcon, Settings } from 'lucide-react'
 import { NavLink, Outlet } from 'react-router'
 import { useItems, useLibraryContext } from '../library/LibraryContext.tsx'
-import { openLibrary } from '../sources/openLibrary.ts'
+import { PROVIDERS } from '../sources/index.ts'
 
 const tab = ({ isActive }: { isActive: boolean }) =>
   `rounded-md px-3 py-1.5 text-sm font-medium ${
@@ -28,6 +28,15 @@ export function AppShell() {
             Library{count > 0 && <span className="ml-1.5 opacity-75">{count}</span>}
           </NavLink>
         </nav>
+        <NavLink
+          to="/settings"
+          aria-label="Settings"
+          className={({ isActive }) =>
+            `ml-auto rounded-md p-1.5 ${isActive ? 'text-[var(--fg)]' : 'text-[var(--muted)] hover:text-[var(--fg)]'}`
+          }
+        >
+          <Settings aria-hidden size={18} />
+        </NavLink>
       </header>
 
       {!persistent && (
@@ -56,10 +65,14 @@ export function AppShell() {
         <Outlet />
       </main>
 
-      <footer className="py-6 text-xs text-[var(--muted)]">
-        <a href="https://openlibrary.org" className="underline" target="_blank" rel="noreferrer">
-          {openLibrary.attribution}
-        </a>
+      <footer className="space-y-1 py-6 text-xs text-[var(--muted)]">
+        {Object.values(PROVIDERS).map((p) => (
+          <p key={p.id}>
+            <a href={p.homepage} className="underline" target="_blank" rel="noreferrer">
+              {p.attribution}
+            </a>
+          </p>
+        ))}
       </footer>
     </div>
   )

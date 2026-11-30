@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
-import { openLibrary, toDetails, type OpenLibraryDoc } from './openLibrary.ts'
+import { describe, expect, it } from 'vitest'
+import { createOpenLibrary, toDetails, type OpenLibraryDoc } from './openLibrary.ts'
+import { mockFetch, testFetcher, urlOf } from './testing.ts'
 
 const doc: OpenLibraryDoc = {
   key: '/works/OL893414W',
@@ -11,11 +12,8 @@ const doc: OpenLibraryDoc = {
   subject: ['Science fiction', 'nyt:mass-market-monthly=2021-11-07', 'Ecology', 'Science fiction'],
 }
 
-function mockFetch(docs: OpenLibraryDoc[]) {
-  return vi
-    .spyOn(globalThis, 'fetch')
-    .mockImplementation(async () => Response.json({ numFound: docs.length, docs }))
-}
+const respond = (docs: OpenLibraryDoc[]) => () => Response.json({ numFound: docs.length, docs })
+const provider = () => createOpenLibrary(testFetcher().getJson)
 
 describe('Open Library', () => {
   it('maps a work into the shared shape', () => {
@@ -41,25 +39,24 @@ describe('Open Library', () => {
   })
 
   it('searches works only', async () => {
-    const fetch = mockFetch([doc, { key: '/authors/OL79034A', title: 'not a work' }])
-    const results = await openLibrary.search('dune')
+    const fetch = mockFetch(respond([doc, { key: '/authors/OL79034A', title: 'not a work' }]))
+    const results = await provider().search('dune')
     expect(results.map((r) => r.sourceId)).toEqual(['OL893414W'])
-    const url = new URL(String(fetch.mock.calls[0]?.[0]))
+    const url = urlOf(fetch)
     expect(url.origin + url.pathname).toBe('https://openlibrary.org/search.json')
     expect(url.searchParams.get('q')).toBe('dune')
   })
 
   it('looks up one work by its key', async () => {
-    const fetch = mockFetch([doc])
-    expect((await openLibrary.getDetails('OL893414W')).title).toBe('Dune')
-    expect(new URL(String(fetch.mock.calls[0]?.[0])).searchParams.get('q')).toBe(
-      'key:/works/OL893414W',
-    )
-    await expect(openLibrary.getDetails('OL1A OR x')).rejects.toThrow(/Not an Open Library/)
+    const fetch = mockFetch(respond([doc]))
+    const ol = provider()
+    expect((await ol.getDetails('OL893414W')).title).toBe('Dune')
+    expect(urlOf(fetch).searchParams.get('q')).toBe('key:/works/OL893414W')
+    await expect(ol.getDetails('OL1A OR x')).rejects.toThrow(/Not an Open Library/)
   })
 
   it('reports a failed request', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 503 }))
-    await expect(openLibrary.search('dune')).rejects.toThrow('Open Library answered 503')
+    mockFetch(() => new Response('', { status: 500 }))
+    await expect(provider().search('dune')).rejects.toThrow('answered 500')
   })
 })

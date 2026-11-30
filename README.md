@@ -28,9 +28,18 @@ listing and lookups. A file that can't be read is skipped and listed in the app,
 
 ## Sources
 
-Metadata comes from official APIs only: Open Library for books, MusicBrainz and the Cover Art
-Archive for music, and TMDB for films (bring your own free key). Cover images are shown from
-each source's own service and exported as URLs, never as files.
+Metadata comes from official APIs only (`src/sources/`):
+
+- **Books:** Open Library. No key.
+- **Music:** MusicBrainz for albums and EPs, the Cover Art Archive for covers. No key.
+  MusicBrainz allows about one request per second, so requests to it are spaced 1.1 s apart.
+- **Films:** TMDB. Each user adds their own free key in Settings; it stays in that browser's
+  local storage and is never written to the library files.
+
+Every request goes through `src/sources/http.ts`, which spaces requests per source, retries
+"busy" answers (429 and 503), and keeps answers in the browser's Cache Storage for a day
+(searches) or a week (lookups). Cover images are shown from each source's own service and
+exported as URLs, never as files. Each source's credit is in the page footer.
 
 ## License
 

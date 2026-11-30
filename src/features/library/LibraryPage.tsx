@@ -17,7 +17,7 @@ export function LibraryPage() {
       <p className="text-[var(--muted)]">
         Your library is empty.{' '}
         <Link to="/" className="underline">
-          Search for a book
+          Search for something
         </Link>{' '}
         to add one.
       </p>
@@ -27,7 +27,7 @@ export function LibraryPage() {
     <ul className="divide-y divide-[var(--border)]">
       {items.map((item) => (
         <li key={item.id} className="flex items-center gap-4 py-3">
-          <Cover url={item.coverUrl} title={item.title} />
+          <Cover url={item.coverUrl} title={item.title} type={item.type} />
           <div className="min-w-0 flex-1">
             <p className="font-medium">{item.title}</p>
             <p className="text-sm text-[var(--muted)]">
