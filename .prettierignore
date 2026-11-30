@@ -1,0 +1,6 @@
+# Markdown is hand-formatted: Prettier would pad every table column.
+*.md
+
+# Built, not written by hand
+dist/
+package-lock.json
